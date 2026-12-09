@@ -211,12 +211,25 @@ class LibraryDb private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "libra
             val db = writableDatabase
             db.beginTransaction()
             try {
+                // Alle uri-bezogenen Tabellen konsistent bereinigen (kein verwaister Zustand)
+                val tables = listOf(
+                    "tracks",
+                    "analysis",
+                    "analysis_deep",
+                    "play_history",
+                    "play_skips",
+                    "lyrics",
+                    "listen_totals",
+                    "personal_genre",
+                    "personal_bpm",
+                    "personal_rec_feedback",
+                    "analysis_attempt",
+                    "ml_genre"
+                )
                 for (u in uris) {
-                    db.delete("tracks", "uri=?", arrayOf(u))
-                    db.delete("analysis", "uri=?", arrayOf(u))
-                    db.delete("play_history", "uri=?", arrayOf(u))
-                    db.delete("play_skips", "uri=?", arrayOf(u))
-                    db.delete("lyrics", "uri=?", arrayOf(u))
+                    for (t in tables) {
+                        try { db.delete(t, "uri=?", arrayOf(u)) } catch (_: Exception) { }
+                    }
                 }
                 db.setTransactionSuccessful()
             } finally {

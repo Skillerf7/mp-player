@@ -41,7 +41,9 @@ object HiRes {
     const val MODE_HIRES = "OUTPUT_HIRES"
     const val MODE_AUTO = "OUTPUT_AUTO"
 
-    val RATE_CHOICES = listOf(0, 44100, 48000, 96000, 192000)
+    val RATE_CHOICES = listOf(
+        0, 44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 705600, 768000
+    )
     val BIT_CHOICES = listOf(16, 24, 32)
 
     private val encodingToBits = mapOf(
@@ -156,20 +158,38 @@ object HiRes {
     }
 
     fun applyToEngine(context: Context, store: Store) {
+        // Primäre Steuerung: com.mp.player.audio.OutputEngine (Caps, Probe, Profile, Float).
+        // Diese Methode hält den Legacy-Store (hiresOutputMode) konsistent und
+        // kann STANDARD erzwingen (kein DSP-Resample-Ziel).
         val r = resolve(context, store)
         val hi = store.hiresOutputMode == MODE_HIRES ||
             (store.hiresOutputMode == MODE_AUTO && r.useFloatOutput) ||
-            store.hiresOutputMode != MODE_STANDARD && store.hires
+            (store.hiresOutputMode != MODE_STANDARD && store.hires)
         store.hires = hi
-        Engine.proc.preferFloatSink = false
-        Engine.proc.floatOutput = false
-        // Sample-Rate erzwingen (auch wenn Caps nur 48 kHz melden) – DSP resamplet
-        val sr = store.hiresSampleRate
-        Engine.proc.targetSampleRate = when {
-            store.hiresOutputMode == MODE_STANDARD -> 0
-            sr >= 44100 -> sr
-            else -> 0
+        if (store.hiresOutputMode == MODE_STANDARD) {
+            Engine.proc.targetSampleRate = 0
         }
+        // Float/Bit-Perfect/Rate kommen von OutputEngine.apply() – hier nicht überschreiben.
+    }
+
+    /** Klemmt Rate an Geräte-Caps; optional Base-Rate-Sync innerhalb 44.1- oder 48-Familie. */
+    fun pickSupportedRate(caps: HiResCapabilities?, desired: Int, baseRateSync: Boolean): Int {
+        if (desired < 44100) return 0
+        val family44 = listOf(44100, 88200, 176400, 352800, 705600)
+        val family48 = listOf(48000, 96000, 192000, 384000, 768000)
+        val family = if (desired % 48000 == 0 || desired == 48000) family48 else family44
+        val candidates = if (baseRateSync) {
+            family.filter { it >= desired }
+        } else listOf(desired)
+        val supported = caps?.sampleRates.orEmpty()
+        if (supported.isEmpty()) return desired
+        for (c in candidates) {
+            if (c in supported) return c
+        }
+        // Nächstniedrigere unterstützte Rate
+        return supported.filter { it <= desired }.maxOrNull()
+            ?: supported.minOrNull()
+            ?: 0
     }
 
     fun audioInfoLine(context: Context, store: Store): String {

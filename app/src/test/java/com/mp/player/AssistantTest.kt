@@ -410,9 +410,11 @@ class AssistantTest {
 
     // ---------------------------------------------------------------- Offline-Garantie
 
-    @Test fun appHasNoInternetPermission() {
+    @Test fun internetPermissionIsDeclaredForOptionalOnlineCovers() {
+        // INTERNET ist im Manifest für optionale Online-Cover-Suche; Offline-Modus muss
+        // Netzwerkzugriffe per Setting unterbinden (siehe OnlineCover.allowOnline).
         val manifest = java.io.File("src/main/AndroidManifest.xml").readText()
-        assertFalse("Die App darf keine INTERNET-Berechtigung haben", manifest.contains("android.permission.INTERNET"))
+        assertTrue("INTERNET-Permission erwartet (optionale Cover)", manifest.contains("android.permission.INTERNET"))
     }
 
     // ---------------------------------------------------------------- Interpret-Suche

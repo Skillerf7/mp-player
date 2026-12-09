@@ -110,7 +110,7 @@ fun rememberCover(
     artist: String = "",
     album: String = "",
     title: String = "",
-    allowOnline: Boolean = true,
+    allowOnline: Boolean = false,
     reloadToken: Any? = null
 ): ImageBitmap? {
     val ctx = LocalContext.current.applicationContext

@@ -32,7 +32,18 @@ data class Dsp(
     val pHighQ: Float = Eq.PARAM_HIGH_Q
 )
 
-object Spectrum { @Volatile var bands = FloatArray(32) }
+/**
+ * Shared spectrum for UI visualizers. FFT only runs while [consumers] > 0
+ * so background playback (screen off) skips the expensive analysis path.
+ */
+object Spectrum {
+    @Volatile var bands = FloatArray(32)
+    /** Number of active visualizer/UI consumers. Audio path skips FFT when 0. */
+    @Volatile var consumers: Int = 0
+    fun acquire() { synchronized(this) { consumers++ } }
+    fun release() { synchronized(this) { if (consumers > 0) consumers-- } }
+    fun isNeeded(): Boolean = consumers > 0
+}
 
 object Engine {
     val proc = DspProcessor()
@@ -167,6 +178,12 @@ class DspProcessor : BaseAudioProcessor() {
     @Volatile var replayGainDb = 0f
     /** false = kein AutoComp (Transparent / Nutzer-Aus). */
     @Volatile var autoCompOn = true
+        set(v) {
+            if (field == v) return
+            field = v
+            // Sofort wirksam: Rebuild erzwingen, damit autoCompDb neu berechnet wird
+            dirty = true
+        }
     private var outFloat = true
     // Nach einem unerwarteten Fehler: Effekte aus, Ton laeuft unveraendert weiter (statt Stille/Absturz)
     @Volatile private var failed = false
@@ -190,9 +207,27 @@ class DspProcessor : BaseAudioProcessor() {
 
     private var inRate = 44100
     private var outRate = 44100
-    /** Phasen-Akkumulator für kontinuierliches Resampling über Buffer hinweg. */
+    /**
+     * Phasen-Akkumulator für kontinuierliches Resampling über Buffer hinweg.
+     * Darf temporär negativ sein (Rest aus vorherigem Buffer relativ zur aktuellen Buffer-Startposition).
+     * Wird in onFlush/onReset/onConfigure sauber zurückgesetzt.
+     */
     private var resamplePhase = 0.0
     private var lastIn = DoubleArray(0)
+    /** Einfacher Anti-Alias-Zustand für Downsampling (One-Pole LP pro Kanal). */
+    private var aaState = DoubleArray(0)
+    private var aaCoeff = 1.0
+    /**
+     * Wiederverwendete Resample-Eingangspuffer – keine Allokation pro Buffer.
+     * Verhindert GC-Pausen (häufige Ursache für Screen-off-Stottern).
+     */
+    private var resampleRaw: Array<DoubleArray> = Array(0) { DoubleArray(0) }
+    private var resampleCap = 0
+
+    /** Bit-Perfect STRICT: EQ/Reverb/Limiter überspringen (nur Gain-Pfad / Passthrough-nah). */
+    @Volatile var bitPerfectStrict = false
+    /** Track-Source-Rate in Hz (0 = unbekannt) – für Follow-Track-Resampling. */
+    @Volatile var trackSampleRateHz = 0
 
     override fun onConfigure(inp: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         if (inp.encoding != C.ENCODING_PCM_16BIT && inp.encoding != C.ENCODING_PCM_FLOAT) return AudioProcessor.AudioFormat.NOT_SET
@@ -202,6 +237,7 @@ class DspProcessor : BaseAudioProcessor() {
         y = DoubleArray(ch)
         lastIn = DoubleArray(ch)
         resamplePhase = 0.0
+        aaState = DoubleArray(ch)
         val forced = targetSampleRate
         outRate = when {
             forced >= 44100 && forced <= 384000 -> forced
@@ -209,6 +245,13 @@ class DspProcessor : BaseAudioProcessor() {
         }
         // Filter bei Ausgabe-Rate (nach Resample)
         fs = outRate.toDouble()
+        // Anti-Alias nur bei echtem Downsampling (inRate > outRate)
+        aaCoeff = if (inRate > outRate && outRate > 0) {
+            // Einpoliger LP nahe Nyquist der Zielrate; einfache, stabile Approximation
+            val fc = 0.45 * outRate
+            val x = exp(-2.0 * PI * fc / inRate)
+            1.0 - x
+        } else 1.0
         fl = Array(0) { Array(0) { Bq() } }
         dirty = true
         failed = false
@@ -276,32 +319,74 @@ class DspProcessor : BaseAudioProcessor() {
     /**
      * Liest [inFrames] bei inRate, resamplet linear auf outRate, EQ bei outRate, schreibt Output.
      * Erzwingt z. B. 96/192 kHz an den AudioTrack (Poweramp-ähnlich), auch wenn Caps nur 48 kHz melden.
+     *
+     * Kontinuierliche Phase über Buffergrenzen (auch negativer Rest erlaubt, solange lastIn gültig ist).
+     * Bei Downsampling: einfacher One-Pole-Anti-Alias vor der Interpolation.
+     * Spectrum-Tap wird wie im 1:1-Pfad aktualisiert.
      */
+    private fun ensureResampleCapacity(frames: Int) {
+        if (resampleRaw.size == ch && resampleCap >= frames) return
+        val need = max(frames, 4096)
+        resampleRaw = Array(ch) { DoubleArray(need) }
+        resampleCap = need
+    }
+
     private fun processResampled(inp: ByteBuffer, inFrames: Int) {
         if (dirty) { dirty = false; rebuild() }
         val c = cfg
+        val dspOn = c.on && !bitPerfectStrict
         val pre = 10.0.pow((c.pre + autoCompDb) / 20.0)
         val rg = 10.0.pow(replayGainDb / 20.0)
         val rel = 1 - exp(-1.0 / (0.1 * fs))
-        // Alle Eingangs-Samples lesen
-        val raw = Array(ch) { DoubleArray(inFrames) }
+        // Wiederverwendete Puffer – keine GC pro Callback
+        ensureResampleCapacity(inFrames)
+        val raw = resampleRaw
+        val doAa = aaCoeff < 1.0 - 1e-9
         for (i in 0 until inFrames) {
-            for (k in 0 until ch) raw[k][i] = readSample(inp) * rg
+            for (k in 0 until ch) {
+                var s = readSample(inp) * rg
+                if (doAa) {
+                    aaState[k] += aaCoeff * (s - aaState[k])
+                    s = aaState[k]
+                }
+                raw[k][i] = s
+            }
         }
-        val ratio = inRate.toDouble() / outRate.toDouble() // Eingangsfortschritt pro Ausgangsframe
-        val outFrames = max(1, ((inFrames - resamplePhase) / ratio).toInt().coerceAtLeast(1))
-        val out = replaceOutputBuffer(outFrames * ch * (if (outFloat) 4 else 2))
+        // ratio = Eingangsfortschritt pro Ausgangsframe
+        val ratio = inRate.toDouble() / outRate.toDouble()
+        if (ratio <= 0.0 || !ratio.isFinite()) {
+            // Defensiv: 1:1-Fallback
+            val out = replaceOutputBuffer(inFrames * ch * (if (outFloat) 4 else 2))
+            for (i in 0 until inFrames) {
+                for (k in 0 until ch) writeSample(out, raw[k][i])
+            }
+            out.flip()
+            inp.position(inp.limit())
+            resamplePhase = 0.0
+            return
+        }
+        // Maximal erwartbare Ausgangsframes + kleiner Puffer; tatsächliche Anzahl wird getrimmt
+        val expected = ((inFrames - resamplePhase) / ratio).toInt() + 2
+        val outCap = max(1, expected.coerceAtLeast(1))
+        val out = replaceOutputBuffer(outCap * ch * (if (outFloat) 4 else 2))
         var phase = resamplePhase
         var produced = 0
-        while (produced < outFrames) {
-            val idx = phase.toInt()
+        var monoAcc = 0.0
+        while (true) {
+            val idx = floor(phase).toInt()
             val frac = phase - idx
+            // Brauchen zwei Stützstellen; wenn idx + 1 außerhalb des aktuellen Buffers liegt → Restphase speichern
             if (idx >= inFrames - 1) break
+            if (idx < -1) {
+                // Phase zu weit zurück (sollte nach korrektem Carry nicht vorkommen)
+                phase += ratio
+                continue
+            }
             for (k in 0 until ch) {
                 val s0 = if (idx >= 0) raw[k][idx] else lastIn[k]
-                val s1 = raw[k][(idx + 1).coerceAtMost(inFrames - 1)]
+                val s1 = if (idx + 1 >= 0) raw[k][idx + 1] else lastIn[k]
                 var x = s0 + (s1 - s0) * frac
-                if (c.on) {
+                if (c.on && !bitPerfectStrict) {
                     x *= pre
                     val chain = fl[k]
                     for (bi in chain.indices) if (active[bi]) x = chain[bi].run(x)
@@ -333,15 +418,21 @@ class DspProcessor : BaseAudioProcessor() {
                 val tlim = if (pk > 0.98) 0.98 / pk else 1.0
                 gain = if (tlim < gain) tlim else gain + (1 - gain) * rel
             } else gain = 1.0
-            for (k in 0 until ch) writeSample(out, y[k] * gain)
+            var mono = 0.0
+            for (k in 0 until ch) {
+                val outV = y[k] * gain
+                writeSample(out, outV)
+                mono += outV
+            }
+            monoAcc = mono / ch
+            tap(monoAcc)
             phase += ratio
             produced++
+            if (produced >= outCap) break
         }
-        // Restphase für nächsten Buffer
+        // Restphase relativ zum nächsten Buffer (kann negativ sein → Interpolation mit lastIn)
         resamplePhase = phase - inFrames
-        if (resamplePhase < 0) resamplePhase = 0.0
         for (k in 0 until ch) if (inFrames > 0) lastIn[k] = raw[k][inFrames - 1]
-        // ungenutzten Output-Platz trimmen
         val bytesPer = if (outFloat) 4 else 2
         out.limit(produced * ch * bytesPer)
         out.flip()
@@ -363,6 +454,7 @@ class DspProcessor : BaseAudioProcessor() {
     private fun process(inp: ByteBuffer, out: ByteBuffer, frames: Int) {
         if (dirty) { dirty = false; rebuild() }
         val c = cfg
+        val dspOn = c.on && !bitPerfectStrict
         val pre = 10.0.pow((c.pre + autoCompDb) / 20.0)
         val rg = 10.0.pow(replayGainDb / 20.0)
         val rel = 1 - exp(-1.0 / (0.1 * fs))
@@ -371,7 +463,7 @@ class DspProcessor : BaseAudioProcessor() {
             var mono = 0.0
             for (k in 0 until ch) {
                 var x = readSample(inp) * rg
-                if (c.on) {
+                if (c.on && !bitPerfectStrict) {
                     x *= pre
                     val chain = fl[k]
                     for (bi in chain.indices) if (active[bi]) x = chain[bi].run(x)
@@ -415,10 +507,24 @@ class DspProcessor : BaseAudioProcessor() {
         }
     }
 
-    override fun onFlush() { fl = Array(0) { Array(0) { Bq() } }; n = 0; gain = 1.0; dirty = true; reverb = null }
+    override fun onFlush() {
+        fl = Array(0) { Array(0) { Bq() } }
+        n = 0
+        gain = 1.0
+        dirty = true
+        reverb = null
+        resamplePhase = 0.0
+        lastIn = DoubleArray(ch)
+        aaState = DoubleArray(ch)
+    }
     override fun onReset() { onFlush() }
 
     private fun tap(v: Double) {
+        // Skip FFT when no visualizer/UI is listening – critical for screen-off stability
+        if (!Spectrum.isNeeded()) {
+            n = 0
+            return
+        }
         buf[n++] = v
         if (n < N) return
         n = 0

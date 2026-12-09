@@ -94,8 +94,14 @@ fun AiSettingsScreen(nav: NavController) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            Spacer(Modifier.height(12.dp))
+            TextButton(onClick = { nav.navigate("settings/ai/local-models") }) {
+                Text("Local AI Model Manager")
+            }
             Text(
-                "Kein generatives Cloud-LLM. Intent und Empfehlungen laufen lokal auf dem Gerät.",
+                "Kein generatives Cloud-LLM. Intent und Empfehlungen laufen lokal auf dem Gerät. " +
+                    "Optionale GGUF-Modelle: Ordner wählen unter Local AI Model Manager " +
+                    "(native Runtime in diesem Build noch nicht gebündelt).",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

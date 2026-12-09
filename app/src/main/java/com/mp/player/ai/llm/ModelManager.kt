@@ -76,21 +76,24 @@ object ModelManager {
             detail = "Fallback wenn Intent-Modell unsicher ist."
         )
         val ggufOk = canRunGguf(ctx)
-        // Qwen3-0.6B Instruct (geprüft, nicht in APK): GGUF Q4_K ~0,4–0,5 GB Download,
-        // Runtime RAM oft 0,8–1,5 GB mit KV-Cache. Lizenz: Qwen-Modelllizenz (Apache-2.0-ähnlich,
-        // Herstellerbedingungen prüfen). Android: llama.cpp/JNI oder MediaPipe LLM – hier nur Slot.
-        // Musikauswahl bleibt immer lokal (Library/DB), LLM höchstens Intent/Dialog.
+        val selected = ctx?.let { LocalModelStore.getSelectedModelName(it) }
+        val treeOk = ctx?.let { LocalModelStore.isTreeAccessible(it) } == true
+        // Externe GGUF über Local AI Model Manager (SAF). Native Runtime in diesem Build nicht gebündelt.
         list += ModelInfo(
-            name = "Qwen3-0.6B / GGUF (optional, nicht gebündelt)",
+            name = selected?.let { "GGUF: $it" } ?: "GGUF (optional, nicht gebündelt)",
             kind = ModelInfo.Kind.EXTERNAL_GGUF,
-            sizeHint = "Download ~0,4–0,5 GB Q4; RAM-Last ~0,8–1,5 GB",
-            license = "Qwen-Modelllizenz – separat prüfen; nicht in APK",
+            sizeHint = "Nutzer-Modell via SAF; RAM oft 0,8–1,5 GB+",
+            license = "Abhängig vom gewählten Modell – separat prüfen; nicht in APK",
             loaded = false,
             fallback = true,
-            detail = if (ggufOk)
-                "Optional. S20 FE: nur wenn RAM frei und Nutzer importiert. Sonst PlayerBrain."
-            else
-                "Zu wenig freier RAM (~${ram} MB). PlayerBrain + Intent-Modell aktiv."
+            detail = when {
+                !treeOk && selected == null ->
+                    "Ordner unter KI → Local AI Model Manager wählen. Native llama.cpp/JNI fehlt in diesem Build."
+                !ggufOk ->
+                    "Zu wenig freier RAM (~${ram} MB). PlayerBrain + Intent-Modell aktiv."
+                else ->
+                    "SAF-Ordner ok. Echtes Laden sobald native Runtime angebunden ist; sonst PlayerBrain."
+            }
         )
         return list
     }

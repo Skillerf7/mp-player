@@ -19,6 +19,9 @@ import kotlin.coroutines.EmptyCoroutineContext
  */
 class DialogContextTest {
 
+    private fun Assistant.say(s: String) = runBlocking { handle(s) }
+
+
     private fun tr(id: Long, title: String, artist: String, genre: String = "Rap"): Track =
         Track("content://t/$id", title, artist, artist, "Alb", 2020, 180_000L, "Music", 0L, genre).also {
             // Track has no mutable id in constructor in some versions – FakeTools uses library by reference

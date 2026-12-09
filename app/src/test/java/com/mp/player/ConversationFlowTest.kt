@@ -4,7 +4,7 @@ import com.mp.player.ai.Assistant
 import com.mp.player.ai.ChatKind
 import com.mp.player.ai.IntentEngine
 import com.mp.player.ai.UserIntent
-import kotlinx.coroutines.EmptyCoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue

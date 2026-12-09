@@ -4,6 +4,7 @@ import com.mp.player.ai.ConstraintExtractor
 import com.mp.player.ai.Mood
 import com.mp.player.ai.MusicConstraints
 import com.mp.player.ai.ReasoningCore
+import com.mp.player.ai.TrackInfo
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test

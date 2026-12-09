@@ -106,22 +106,29 @@ fun MpApp() {
     LaunchedEffect(Unit) { LibraryState.loadAsync(context) }
     // Playlists beim Start laden (liegen in playlists.json; erster Start uebernimmt die alten Playlists)
     LaunchedEffect(Unit) { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { PlaylistStore.ensureLoaded(context) } }
+    // Design + Visualizer-Prefs
+    LaunchedEffect(Unit) {
+        com.mp.player.ui.theme.SpThemePrefs.load(context)
+        com.mp.player.ui.viz.VizPrefs.load(context)
+    }
 
-    MaterialTheme(colorScheme = darkColorScheme()) {
+    val hideChrome = currentRoute == Routes.PLAYER ||
+        currentRoute == "visualizer/fullscreen" ||
+        currentRoute?.startsWith("visualizer") == true
+
+    com.mp.player.ui.theme.SecretPlayerTheme {
         Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
             bottomBar = {
-                Column {
-                    // Mini-Player ueber der Navigationsleiste, auf JEDEM Screen sichtbar, solange ein Titel aktiv ist
-                    // (ausser auf dem Wiedergabebildschirm selbst, dort ist der volle Player schon offen).
-                    if (currentRoute != Routes.PLAYER) {
+                if (!hideChrome) {
+                    Column {
                         MiniPlayerBar(onOpen = { nav.navigate(Routes.PLAYER) { launchSingleTop = true } })
-                    }
-                    if (currentRoute != Routes.PLAYER) {
                         BottomNavBar(
+                            currentRoute = currentRoute,
                             onCategories = { nav.navigate(Routes.LIBRARY_HOME) { launchSingleTop = true } },
-                            onVisualizer = { nav.navigate(Routes.PLAYER) { launchSingleTop = true } },
+                            onVisualizer = { nav.navigate("visualizer") { launchSingleTop = true } },
                             onSearch = { nav.navigate(Routes.SEARCH) { launchSingleTop = true } },
-                            onMenu = { nav.navigate(Routes.SETTINGS) { launchSingleTop = true } } // Punkt 8: ☰ -> Einstellungen
+                            onMenu = { nav.navigate(Routes.SETTINGS) { launchSingleTop = true } }
                         )
                     }
                 }

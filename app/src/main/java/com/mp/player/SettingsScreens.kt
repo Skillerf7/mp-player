@@ -19,6 +19,11 @@ import androidx.navigation.NavController
 private data class SettingsEntry(val title: String, val icon: androidx.compose.ui.graphics.vector.ImageVector, val route: String)
 
 private val ENTRIES = listOf(
+    SettingsEntry("Design & Theme", Icons.Filled.Palette, "settings/theme"),
+    SettingsEntry("Visualizations", Icons.Filled.BubbleChart, "visualizer"),
+    SettingsEntry("Hi-Res Output (Engine)", Icons.Filled.HighQuality, "settings/hires-output"),
+    SettingsEntry("Audio-Information", Icons.Filled.Info, "settings/audio-info"),
+    SettingsEntry("Output-Profile (Legacy)", Icons.Filled.Speaker, "settings/output-profiles"),
     SettingsEntry("KI-Assistent (offline)", Icons.Filled.Chat, "assistant"),
     SettingsEntry("KI-Status & Lernen", Icons.Filled.SmartToy, "settings/ai"),
     SettingsEntry("Equalizer (32 Bänder)", Icons.Filled.GraphicEq, "eq"),

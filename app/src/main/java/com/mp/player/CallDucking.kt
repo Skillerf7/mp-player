@@ -130,11 +130,13 @@ object CallDucking {
                     }
                     true
                 }
+                // DELAYED ≠ gewährt: Wiedergabe darf erst bei AUDIOFOCUS_GAIN starten.
+                // holdingFocus bleibt false; onFocusChange(GAIN) setzt es und startet playWhenReady.
                 AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> {
-                    holdingFocus = true
+                    holdingFocus = false
                     inCallOrTransient = true
-                    schedulePlayRestartOnce("focus-delayed")
-                    true
+                    Log.i(TAG, "Audio focus DELAYED – warte auf GAIN, starte nicht vorzeitig")
+                    false
                 }
                 else -> false
             }
@@ -188,7 +190,9 @@ object CallDucking {
                 inCallOrTransient = false
                 restartedThisCall = false
                 stopModePoll()
+                holdingFocus = true
                 forceFullVolume()
+                // Nach DELAYED oder Transient: erst jetzt wirklich abspielen
                 if (p.playWhenReady && !p.isPlaying) {
                     try {
                         p.play()

@@ -2,6 +2,7 @@ package com.mp.player
 
 import android.widget.Toast
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -77,27 +78,51 @@ fun PlayerScreen(nav: NavController) {
         }
     }
 
+    Box(Modifier.fillMaxSize()) {
+        // Immersive ambient backdrop driven by live spectrum
+        com.mp.player.ui.viz.VizCanvas(
+            type = com.mp.player.ui.viz.VizPrefs.type,
+            active = true,
+            modifier = Modifier.fillMaxSize().padding(bottom = 120.dp)
+        )
+        // Soft scrim for readability
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(
+                    androidx.compose.ui.graphics.Brush.verticalGradient(
+                        listOf(
+                            MaterialTheme.colorScheme.background.copy(alpha = 0.55f),
+                            MaterialTheme.colorScheme.background.copy(alpha = 0.88f),
+                            MaterialTheme.colorScheme.background
+                        )
+                    )
+                )
+        )
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             // Zurück zur vorherigen Ansicht (Bibliothek/Album/Playlist/...), nicht "Song zurück".
             IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.Filled.ArrowBack, "Zurück") }
-            Text("Wiedergabe", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            Text("Now Playing", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
             // Sleep-Timer (zeigt die Restzeit, solange er aktiv ist)
             SleepTimerButton(onClick = { showSleep = true })
             FavoriteButton(currentTrack)
+            IconButton(onClick = { nav.navigate("visualizer/fullscreen") { launchSingleTop = true } }) {
+                Icon(Icons.Filled.Fullscreen, "Visualizer")
+            }
             IconButton(onClick = { nav.navigate("eq") { launchSingleTop = true } }) { Icon(Icons.Filled.GraphicEq, "Equalizer") }
             IconButton(onClick = { nav.navigate(Routes.QUEUE) { launchSingleTop = true } }) {
                 Icon(Icons.Filled.QueueMusic, "Warteschlange")
             }
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(12.dp))
 
         Box(
             Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(24.dp))
                 .pointerInput(currentTrack?.uri) {
                     detectTapGestures(onLongPress = { if (currentTrack != null) showCoverMenu = true })
                 },
@@ -175,6 +200,7 @@ fun PlayerScreen(nav: NavController) {
             )
         }
     }
+    } // end immersive Box
 
     if (showCoverMenu && currentTrack != null) {
         CoverContextMenu(

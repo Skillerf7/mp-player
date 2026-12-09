@@ -13,6 +13,18 @@ Lokaler Android Musikplayer mit:
 app/src/main/java/com/mp/player/
 ```
 
+
+## Gradle Wrapper
+
+Die Datei `gradle/wrapper/gradle-wrapper.jar` fehlt ggf. im Checkout.
+Erzeugen mit lokal installiertem Gradle:
+
+```
+gradle wrapper --gradle-version 8.7
+```
+
+Oder Android Studio: File → Settings → Build → Gradle → Use Gradle from: wrapper.
+
 ## Build
 
 Android Studio oder `./gradlew assembleDebug`

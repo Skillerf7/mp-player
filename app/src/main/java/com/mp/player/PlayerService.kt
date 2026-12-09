@@ -76,7 +76,8 @@ class PlayerService : MediaSessionService() {
         val st = Store(this)
         Engine.proc.cfg = st.dsp()
         Engine.proc.autoCompOn = st.autoCompEnabled && !st.transparentPlayback
-        // Poweramp-ähnlich: HiRes.resolve → Float32-Pfad oder 16-Bit. Fallback in handleError().
+        // Neue OutputEngine: Rate/Format/Bit-Perfect + ehrliche Caps; Float nur nach Probe.
+        com.mp.player.audio.OutputEngine.apply(this, 0)
         HiRes.applyToEngine(this, st)
         SleepTimer.fadeSeconds = st.sleepFadeSec
         refreshReplayGain = { Handler(Looper.getMainLooper()).post { updateReplayGain(true) } }
@@ -87,27 +88,43 @@ class PlayerService : MediaSessionService() {
                 context: Context,
                 enableFloatOutput: Boolean,
                 enableAudioTrackPlaybackParams: Boolean
-            ): AudioSink = DefaultAudioSink.Builder(context)
-                .setAudioProcessors(arrayOf<AudioProcessor>(Engine.proc))
-                // Bewusst aus: Mit Float-Ausgabe im Sink wuerden die Audio-Prozessoren (Equalizer/DSP)
-                // uebergangen. Die Float-Ausgabe uebernimmt stattdessen die DSP selbst (Engine.proc.floatOutput).
-                .setEnableFloatOutput(false)
-                .build()
+            ): AudioSink {
+                // Float-Sink und DSP-Float müssen zusammenpassen (Engine.preferFloatSinkForPlayer).
+                // Media3: Processor-Kette bleibt aktiv; Float steuert AudioTrack-Encoding.
+                val useFloat = com.mp.player.audio.OutputEngine.preferFloatSinkForPlayer
+                return DefaultAudioSink.Builder(context)
+                    .setAudioProcessors(arrayOf<AudioProcessor>(Engine.proc))
+                    .setEnableFloatOutput(useFloat)
+                    .build()
+            }
         }
         val p = ExoPlayer.Builder(this, rf)
-            // handleAudioFocus=false: CallDucking – weiterlaufen bei Anruf, OHNE Leiser-Stellen
+            // handleAudioFocus=false: CallDucking steuert Fokus selbst (DELAYED korrekt abwarten)
             .setAudioAttributes(
                 AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),
                 false
             )
             .setHandleAudioBecomingNoisy(true)
-            // haelt die CPU waehrend der Wiedergabe wach (Bildschirm aus / andere App im Vordergrund)
+            // WAKE_MODE_LOCAL: PARTIAL_WAKE_LOCK während isPlaying – nötig bei Display-aus
+            // (ohne dies drosseln manche OEMs den Audio-Pfad nach Screen-off)
             .setWakeMode(C.WAKE_MODE_LOCAL)
+            // Größerer Prefetch-Puffer reduziert Underruns bei CPU-Drosselung (Screen-off / BT)
+            .setLoadControl(
+                androidx.media3.exoplayer.DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(
+                        /* minBufferMs */ 30_000,
+                        /* maxBufferMs */ 120_000,
+                        /* bufferForPlaybackMs */ 2_500,
+                        /* bufferForPlaybackAfterRebufferMs */ 5_000
+                    )
+                    .build()
+            )
             .build()
         player = p
         playerRef = p
         p.addListener(listener)
         CallDucking.attach(this, p)
+        AudioDiagnostics.attach(this, p)
         session = MediaSession.Builder(this, p).setCallback(sessionCallback).build()
 
         restoreAsync()
@@ -189,12 +206,18 @@ class PlayerService : MediaSessionService() {
     private fun togglePlayPause(p: ExoPlayer) {
         if (p.mediaItemCount == 0) return
         if (p.isPlaying) { p.pause(); return }
-        CallDucking.ensureFocus()
+        // DELAYED Focus: nicht vorzeitig play() – CallDucking startet bei GAIN
+        val focusOk = CallDucking.ensureFocus()
         when (p.playbackState) {
             Player.STATE_IDLE -> p.prepare()
             Player.STATE_ENDED -> p.seekToDefaultPosition(0)
         }
-        p.play()
+        p.playWhenReady = true
+        if (focusOk) {
+            try { p.play() } catch (t: Throwable) { Log.w(TAG, "play", t) }
+        } else {
+            Log.i(TAG, "Play verzögert – warte auf Audio-Focus GAIN")
+        }
     }
 
     // ------------------------------------------------------------------
@@ -316,7 +339,26 @@ class PlayerService : MediaSessionService() {
                 beginListenClock(mediaItem?.mediaId)
             }
             updateReplayGain(false)
-            // Hi-Res-Prefs nicht bei jedem Track neu anwenden → vermeidet unnötige Sink-Reconfigs
+            // Track-Rate für Follow-Track / Base-Rate-Sync aktualisieren (0 wenn unbekannt)
+            try {
+                var formatRate = 0
+                val tracks = player?.currentTracks
+                if (tracks != null) {
+                    for (g in tracks.groups) {
+                        if (!g.isSelected) continue
+                        for (i in 0 until g.length) {
+                            if (!g.isTrackSelected(i)) continue
+                            val f = g.getTrackFormat(i)
+                            if (f.sampleRate > formatRate) formatRate = f.sampleRate
+                        }
+                    }
+                }
+                Engine.proc.trackSampleRateHz = if (formatRate >= 8000) formatRate else 0
+            } catch (_: Throwable) {
+                Engine.proc.trackSampleRateHz = 0
+            }
+            // Profil + Hi-Res an aktuellen Ausgang anbinden (idempotent, leichtgewichtig)
+            applyHiResPreference()
             if (player?.shuffleModeEnabled == true) handleShuffleTransition(mediaItem, reason)
             saveState(false)
             refreshWidget()
@@ -405,9 +447,11 @@ class PlayerService : MediaSessionService() {
     // Fehlerbehandlung: ein kaputter Titel darf weder abstuerzen noch die Wiedergabe stoppen
     // ------------------------------------------------------------------
 
-    /** Poweramp-ähnlich: Modus/Rate/Bits aus Store an Caps klemmen und floatOutput setzen. */
+    /** OutputEngine + Legacy-HiRes-Store anwenden. */
     private fun applyHiResPreference() {
         try {
+            val trackHz = Engine.proc.trackSampleRateHz
+            com.mp.player.audio.OutputEngine.apply(this, trackHz)
             HiRes.applyToEngine(this, Store(this))
         } catch (e: Throwable) {
             Log.w(TAG, "Hi-Res-Präferenz nicht anwendbar", e)
@@ -427,9 +471,9 @@ class PlayerService : MediaSessionService() {
             val sinkError = error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED ||
                 error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED
             if (sinkError) {
+                com.mp.player.audio.OutputEngine.fallbackToSafe16(this@PlayerService, error.errorCodeName)
                 Engine.proc.floatOutput = false
                 Engine.proc.preferFloatSink = false
-                // Erzwungene High-Rate vom Gerät abgelehnt → zurück auf Quellrate
                 if (Engine.proc.targetSampleRate != 0) {
                     Log.i(TAG, "AudioTrack lehnt ${Engine.proc.targetSampleRate} Hz ab → Auto-Rate")
                     Engine.proc.targetSampleRate = 0
@@ -553,6 +597,7 @@ class PlayerService : MediaSessionService() {
         main.removeCallbacksAndMessages(null)
         SleepTimer.cancel()
         CallDucking.detach()
+        AudioDiagnostics.detach()
         playerRef = null
         refreshReplayGain = null
         session?.run {
