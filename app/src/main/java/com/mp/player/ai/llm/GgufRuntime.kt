@@ -108,10 +108,12 @@ class GgufRuntime(
             }
             // Pfad-Auflösung nur wenn native Runtime wirklich vorhanden
             val path = resolveReadablePath(ctx, modelUri, displayName)
-                ?: return Result.failure(IllegalStateException("Modelldatei nicht lesbar")).also {
-                    lastError = it.exceptionOrNull()?.message
-                    state.set(State.ERROR)
-                }
+            if (path == null) {
+                val error = IllegalStateException("Modelldatei nicht lesbar")
+                lastError = error.message
+                state.set(State.ERROR)
+                return Result.failure(error)
+            }
             val r = backend.load(path)
             if (r.isSuccess) {
                 loadedDisplayName = displayName
