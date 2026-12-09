@@ -24,6 +24,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.floor
+import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.random.Random
@@ -247,12 +248,14 @@ private fun DrawScope.drawRadial(
     }
     val spokes = 16
     for (i in 0 until spokes) {
-        val a = (i * 2 * PI / spokes + frame * 0.01 * speed).toFloat()
+        val a = i * 2f * Math.PI.toFloat() / spokes + frame * 0.01f * speed
         val len = maxR * (0.3f + bands[i % bands.size] * 0.7f * intensity)
+        val ca = cos(a)
+        val sa = sin(a)
         drawLine(
             primary.copy(alpha = 0.4f),
             Offset(cx, cy),
-            Offset(cx + cos(a) * len, cy + sin(a) * len),
+            Offset(cx + ca * len, cy + sa * len),
             strokeWidth = 2f
         )
     }
@@ -424,8 +427,8 @@ private fun DrawScope.drawRetro(
     // Floating shapes
     val shapes = 8
     for (i in 0 until shapes) {
-        val a = (frame * 0.02f * speed + i * 0.8f)
-        val cx = size.width * (0.5f + 0.35f * cos(a + i))
+        val a = frame * 0.02f * speed + i * 0.8f
+        val cx = size.width * (0.5f + 0.35f * cos(a + i.toFloat()))
         val cy = size.height * (0.5f + 0.3f * sin(a * 0.7f + i * 0.5f))
         val r = (20f + bands[i % bands.size] * 60f * intensity) * (0.7f + energy * 0.5f)
         val c = when (i % 3) {
@@ -484,12 +487,14 @@ private fun DrawScope.drawCoverReactive(
     // Orbiting dots
     val dots = 12
     for (i in 0 until dots) {
-        val a = (frame * 0.02f * speed + i * (2 * PI / dots)).toFloat()
+        val a = frame * 0.02f * speed + i * (2f * Math.PI.toFloat() / dots)
         val dist = pulse * 1.35f + bands[i % bands.size] * 30f
+        val ca = cos(a)
+        val sa = sin(a)
         drawCircle(
             tint,
             radius = 4f + bands[i % bands.size] * 8f,
-            center = Offset(cx + cos(a) * dist, cy + sin(a) * dist)
+            center = Offset(cx + ca * dist, cy + sa * dist)
         )
     }
 }
