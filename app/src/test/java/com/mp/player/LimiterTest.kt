@@ -20,6 +20,7 @@ class LimiterTest {
     private fun peakOut(cfg: Dsp, amp: Double): Double {
         val p = DspProcessor()
         p.floatOutput = true
+        p.preferFloatSink = true
         p.configure(AudioProcessor.AudioFormat(48000, 2, C.ENCODING_PCM_FLOAT))
         p.flush()
         p.cfg = cfg

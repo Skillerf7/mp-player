@@ -119,9 +119,10 @@ fun HiResSettingsScreen(nav: NavController) {
                 .padding(16.dp)
         ) {
             Text(
-                "Hi-Res = EQ/DSP in hoher interner Präzision (Double), Ausgabe stabil 16-Bit an dein Gerät " +
-                    "(S20 FE meldet oft nur 48 kHz – Float an AudioTrack bricht dort). " +
-                    "So läuft Musik zuverlässig, mit vollem Bass/EQ-Headroom wie bei Poweramp intern.",
+                "Hi-Res = EQ/DSP in hoher interner Präzision (Double). Rate und Bit-Tiefe unten werden gegen dein Gerät " +
+                    "geprüft (AudioTrack wird probeweise geöffnet); was davon wirklich beim System ankommt, steht " +
+                    "ehrlich unter Menü → Audio-Information → Hi-Res Status. Schlägt etwas fehl, fällt die Ausgabe " +
+                    "mit angegebener Ursache auf 16 Bit / Quellrate zurück.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

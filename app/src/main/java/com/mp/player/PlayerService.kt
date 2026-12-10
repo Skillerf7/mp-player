@@ -6,6 +6,9 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.provider.OpenableColumns
 import android.util.Log
 import android.widget.Toast
@@ -78,7 +81,7 @@ class PlayerService : MediaSessionService() {
         Engine.proc.autoCompOn = st.autoCompEnabled && !st.transparentPlayback
         // Neue OutputEngine: Rate/Format/Bit-Perfect + ehrliche Caps; Float nur nach Probe.
         com.mp.player.audio.OutputEngine.apply(this, 0)
-        HiRes.applyToEngine(this, st)
+        HiRes.applyToEngine(this, st, reconfigure = false)
         SleepTimer.fadeSeconds = st.sleepFadeSec
         refreshReplayGain = { Handler(Looper.getMainLooper()).post { updateReplayGain(true) } }
         store = PlaybackStore(this)
@@ -89,12 +92,14 @@ class PlayerService : MediaSessionService() {
                 enableFloatOutput: Boolean,
                 enableAudioTrackPlaybackParams: Boolean
             ): AudioSink {
-                // Float-Sink und DSP-Float müssen zusammenpassen (Engine.preferFloatSinkForPlayer).
-                // Media3: Processor-Kette bleibt aktiv; Float steuert AudioTrack-Encoding.
-                val useFloat = com.mp.player.audio.OutputEngine.preferFloatSinkForPlayer
+                // Hi-Res-Bugfix: setEnableFloatOutput betrifft den EINGANG der Processor-Kette, nicht den AudioTrack.
+                // Mit false wandelt Media3 24-/32-Bit-/Float-Quellen schon VOR dem DspProcessor in 16 Bit um - und der
+                // Wert stand fest, weil dieser Sink nur einmal gebaut wird (damals aus dem Profil, i. d. R. false).
+                // Mit true bekommt die Double-Pipeline die volle Aufloesung; 16-Bit-Quellen bleiben unberuehrt.
+                // Welches Format der AudioTrack bekommt, entscheidet allein der DspProcessor (Float nur nach echter Probe).
                 return DefaultAudioSink.Builder(context)
                     .setAudioProcessors(arrayOf<AudioProcessor>(Engine.proc))
-                    .setEnableFloatOutput(useFloat)
+                    .setEnableFloatOutput(true)
                     .build()
             }
         }
@@ -125,6 +130,9 @@ class PlayerService : MediaSessionService() {
         p.addListener(listener)
         CallDucking.attach(this, p)
         AudioDiagnostics.attach(this, p)
+        p.addAnalyticsListener(com.mp.player.audio.HiResSinkListener())
+        com.mp.player.audio.OutputEngine.planChangedListener = { main.post { restartSinkIfPlanChanged() } }
+        registerOutputWatcher()
         session = MediaSession.Builder(this, p).setCallback(sessionCallback).build()
 
         restoreAsync()
@@ -447,12 +455,76 @@ class PlayerService : MediaSessionService() {
     // Fehlerbehandlung: ein kaputter Titel darf weder abstuerzen noch die Wiedergabe stoppen
     // ------------------------------------------------------------------
 
+    // ------------------------------------------------------------------
+    // Ausgangswechsel (Kopfhoerer / USB-DAC / Bluetooth) und Sink-Neuaufbau
+    // ------------------------------------------------------------------
+
+    private var deviceCallback: AudioDeviceCallback? = null
+    private var pendingWhy = ""
+    private val outputChangedRunnable = Runnable {
+        try {
+            com.mp.player.audio.OutputEngine.onOutputDevicesChanged(this, pendingWhy)
+            AudioDiagnostics.onOutputChanged(pendingWhy)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Ausgangswechsel nicht verarbeitet", t)
+        }
+    }
+
+    /** Bisher gab es keine Erkennung: Faehigkeiten wurden nur beim Titelwechsel gelesen, nie nach einem Geraetewechsel. */
+    private fun registerOutputWatcher() {
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val cb = object : AudioDeviceCallback() {
+                override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) = scheduleOutputChanged("added")
+                override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) = scheduleOutputChanged("removed")
+            }
+            am.registerAudioDeviceCallback(cb, main)
+            deviceCallback = cb
+        } catch (t: Throwable) {
+            Log.w(TAG, "AudioDeviceCallback nicht registrierbar", t)
+        }
+    }
+
+    /** Mehrere Geraete-Events in kurzer Folge (z. B. USB-DAC) zu einem Durchlauf zusammenfassen. */
+    private fun scheduleOutputChanged(why: String) {
+        pendingWhy = why
+        main.removeCallbacks(outputChangedRunnable)
+        main.postDelayed(outputChangedRunnable, 400)
+    }
+
+    /**
+     * Wurde der Plan (Rate/Float) geaendert, der Sink laeuft aber noch mit dem alten Format, wird er neu aufgebaut.
+     * Position und Queue bleiben erhalten. Ohne Aenderung passiert nichts (kein unnoetiger Aussetzer).
+     */
+    private fun restartSinkIfPlanChanged() {
+        try {
+            val p = player ?: return
+            val proc = Engine.proc
+            val src = proc.configuredInRateHz
+            if (src <= 0 || p.mediaItemCount == 0) return // Sink wurde noch nie konfiguriert: beim ersten Titel wirkt der Plan ohnehin
+            val rate = try { proc.rateResolver?.invoke(src) ?: proc.targetSampleRate } catch (_: Throwable) { proc.targetSampleRate }
+            val plannedRate = if (rate in 44100..384000) rate else src
+            val plannedFloat = proc.preferFloatSink && proc.floatOutput
+            if (plannedRate == proc.offeredOutRateHz && plannedFloat == proc.offeredOutFloat) return
+            Log.i(TAG, "Hi-Res-Plan geaendert: ${proc.offeredOutRateHz}Hz/float=${proc.offeredOutFloat} -> ${plannedRate}Hz/float=$plannedFloat - Sink neu")
+            val wasPlaying = p.playWhenReady
+            val idx = p.currentMediaItemIndex
+            val pos = p.currentPosition
+            p.stop()
+            p.prepare()
+            p.seekTo(idx, pos)
+            p.playWhenReady = wasPlaying
+        } catch (t: Throwable) {
+            Log.w(TAG, "Sink-Neuaufbau fehlgeschlagen", t)
+        }
+    }
+
     /** OutputEngine + Legacy-HiRes-Store anwenden. */
     private fun applyHiResPreference() {
         try {
             val trackHz = Engine.proc.trackSampleRateHz
             com.mp.player.audio.OutputEngine.apply(this, trackHz)
-            HiRes.applyToEngine(this, Store(this))
+            HiRes.applyToEngine(this, Store(this), reconfigure = false)
         } catch (e: Throwable) {
             Log.w(TAG, "Hi-Res-Präferenz nicht anwendbar", e)
         }
@@ -598,6 +670,9 @@ class PlayerService : MediaSessionService() {
         SleepTimer.cancel()
         CallDucking.detach()
         AudioDiagnostics.detach()
+        com.mp.player.audio.OutputEngine.planChangedListener = null
+        try { deviceCallback?.let { (getSystemService(Context.AUDIO_SERVICE) as AudioManager).unregisterAudioDeviceCallback(it) } } catch (_: Throwable) {}
+        deviceCallback = null
         playerRef = null
         refreshReplayGain = null
         session?.run {

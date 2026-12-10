@@ -157,7 +157,7 @@ object HiRes {
         )
     }
 
-    fun applyToEngine(context: Context, store: Store) {
+    fun applyToEngine(context: Context, store: Store, reconfigure: Boolean = true) {
         // Primäre Steuerung: com.mp.player.audio.OutputEngine (Caps, Probe, Profile, Float).
         // Diese Methode hält den Legacy-Store (hiresOutputMode) konsistent und
         // kann STANDARD erzwingen (kein DSP-Resample-Ziel).
@@ -166,10 +166,11 @@ object HiRes {
             (store.hiresOutputMode == MODE_AUTO && r.useFloatOutput) ||
             (store.hiresOutputMode != MODE_STANDARD && store.hires)
         store.hires = hi
-        if (store.hiresOutputMode == MODE_STANDARD) {
-            Engine.proc.targetSampleRate = 0
-        }
-        // Float/Bit-Perfect/Rate kommen von OutputEngine.apply() – hier nicht überschreiben.
+        // Bugfix: Modus/Rate/Bit-Tiefe aus den Einstellungen erreichten die Engine nie - OutputEngine.apply() las nur das
+        // Geraete-Profil. Jetzt fliessen sie dort ein (OutputEngine.effectiveProfile). Eine Aenderung durch den Nutzer
+        // hebt eine Fallback-Sperre auf und baut den Sink bei Bedarf neu auf (reconfigure).
+        if (reconfigure) com.mp.player.audio.OutputEngine.clearFallbackLock()
+        com.mp.player.audio.OutputEngine.apply(context, com.mp.player.audio.OutputEngine.trackSampleRateHz, reconfigure)
     }
 
     /** Klemmt Rate an Geräte-Caps; optional Base-Rate-Sync innerhalb 44.1- oder 48-Familie. */

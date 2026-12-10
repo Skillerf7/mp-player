@@ -82,14 +82,45 @@ object DeviceDetector {
      * Probe: kann AudioTrack mit rate/format geöffnet werden?
      * Kein dauerhafter Stream – nur Capability-Check.
      */
+    private val probeCache = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+    /** Nach Geräte-/Routing-Wechsel aufrufen: alte Probe-Ergebnisse gelten für den neuen Ausgang nicht mehr. */
+    fun clearProbeCache() = probeCache.clear()
+
+    /**
+     * Probe: laesst sich ein AudioTrack mit rate/format wirklich ERZEUGEN (state == INITIALIZED)?
+     * Frueher genuegte getMinBufferSize() > 0 - das sagt nur, dass die Kombination bekannt ist, nicht dass der Track
+     * oeffnet. Der Probe-Track wird sofort wieder freigegeben (kein Ton). Ergebnis wird je Kombination gemerkt.
+     */
     fun probeAudioTrack(sampleRate: Int, channelConfig: Int, encoding: Int): Boolean {
         if (sampleRate < 8000) return false
-        return try {
+        val key = "$sampleRate/$channelConfig/$encoding"
+        probeCache[key]?.let { return it }
+        val ok = try {
             val min = AudioTrack.getMinBufferSize(sampleRate, channelConfig, encoding)
-            min > 0 && min != AudioTrack.ERROR && min != AudioTrack.ERROR_BAD_VALUE
+            if (min <= 0 || min == AudioTrack.ERROR || min == AudioTrack.ERROR_BAD_VALUE) {
+                false
+            } else {
+                val t = AudioTrack.Builder()
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setSampleRate(sampleRate)
+                            .setEncoding(encoding)
+                            .setChannelMask(channelConfig)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(min)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+                val initialized = t.state == AudioTrack.STATE_INITIALIZED
+                t.release()
+                initialized
+            }
         } catch (_: Throwable) {
             false
         }
+        probeCache[key] = ok
+        return ok
     }
 
     fun bluetoothCodecHint(context: Context): String {

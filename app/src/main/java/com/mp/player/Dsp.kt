@@ -174,6 +174,18 @@ class DspProcessor : BaseAudioProcessor() {
      */
     @Volatile var targetSampleRate = 0
 
+    /**
+     * Wird in [onConfigure] mit der TATSAECHLICHEN Quellrate des gerade startenden Titels aufgerufen und liefert die
+     * Ziel-Rate (0 = Quellrate). Vorher kam die Quellrate erst nach dem Titelwechsel (onMediaItemTransition) - der Sink
+     * war da schon mit den Werten des vorherigen Titels konfiguriert, Hi-Res griff einen Titel zu spaet.
+     */
+    @Volatile var rateResolver: ((Int) -> Int)? = null
+
+    /** Ist-Werte der letzten Konfiguration (was dem Sink angeboten wurde) - fuer ehrliche Statusanzeige. */
+    @Volatile var configuredInRateHz = 0
+    @Volatile var offeredOutRateHz = 0
+    @Volatile var offeredOutFloat = false
+
     /** ReplayGain / Lautheits-Normalisierung in dB (wirkt immer, unabhaengig vom EQ-Schalter; 0 = aus). */
     @Volatile var replayGainDb = 0f
     /** false = kein AutoComp (Transparent / Nutzer-Aus). */
@@ -238,7 +250,10 @@ class DspProcessor : BaseAudioProcessor() {
         lastIn = DoubleArray(ch)
         resamplePhase = 0.0
         aaState = DoubleArray(ch)
-        val forced = targetSampleRate
+        // Die Quellrate ist erst HIER sicher bekannt (Format des gerade startenden Titels).
+        trackSampleRateHz = inRate
+        val forced = try { rateResolver?.invoke(inRate) ?: targetSampleRate } catch (_: Throwable) { targetSampleRate }
+        targetSampleRate = forced
         outRate = when {
             forced >= 44100 && forced <= 384000 -> forced
             else -> inRate
@@ -256,6 +271,9 @@ class DspProcessor : BaseAudioProcessor() {
         dirty = true
         failed = false
         outFloat = preferFloatSink && floatOutput
+        configuredInRateHz = inRate
+        offeredOutRateHz = outRate
+        offeredOutFloat = outFloat
         return AudioProcessor.AudioFormat(
             outRate, inp.channelCount,
             if (outFloat) C.ENCODING_PCM_FLOAT else C.ENCODING_PCM_16BIT

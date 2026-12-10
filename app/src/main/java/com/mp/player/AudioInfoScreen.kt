@@ -47,6 +47,7 @@ fun AudioInfoScreen(nav: NavController) {
     var targetRate by remember { mutableStateOf(Engine.proc.targetSampleRate) }
     var bp by remember { mutableStateOf(Engine.proc.bitPerfectStrict) }
     var spectrumConsumers by remember { mutableStateOf(Spectrum.consumers) }
+    var tick by remember { mutableStateOf(0) }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -58,6 +59,7 @@ fun AudioInfoScreen(nav: NavController) {
             targetRate = Engine.proc.targetSampleRate
             bp = Engine.proc.bitPerfectStrict
             spectrumConsumers = Spectrum.consumers
+            tick++
             delay(1000)
         }
     }
@@ -74,11 +76,16 @@ fun AudioInfoScreen(nav: NavController) {
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp)
         ) {
-            Section("OutputEngine Session")
+            Section("Hi-Res Status")
+            val truth = remember(tick) { com.mp.player.audio.HiResTruth.snapshot(context) }
+            KV("Zustand", truth.phase.label)
+            truth.rows.forEach { (k, v) -> KV(k, v) }
+            Spacer(Modifier.height(12.dp))
+            Section("OutputEngine Session (Plan)")
             val sess = com.mp.player.audio.OutputEngine.currentSession()
             KV("Treiber", sess.activeDriver.name)
-            KV("Sink", sess.actualSinkEncodingLabel)
-            KV("Float-Sink", if (sess.floatSinkEnabled) "an" else "aus")
+            KV("Sink (Plan)", sess.actualSinkEncodingLabel)
+            KV("Float-Sink (Plan)", if (sess.floatSinkEnabled) "an" else "aus")
             KV("Exclusive", if (sess.exclusiveAchieved) "ja" else "nein")
             KV("STRICT", if (sess.bitPerfectStrictActive) "aktiv" else "aus")
             KV("Notes", sess.notes.joinToString())

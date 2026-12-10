@@ -41,6 +41,7 @@ fun HiResOutputScreen(nav: NavController) {
         mutableStateOf(ProfileStore.resolveFor(context, DeviceDetector.activeOutput(context)).key)
     }
     var session by remember { mutableStateOf(OutputEngine.currentSession()) }
+    var tick by remember { mutableStateOf(0) }
     var drivers by remember { mutableStateOf(DriverRegistry.availableDrivers(context)) }
     var devices by remember { mutableStateOf(DeviceDetector.listOutputs(context)) }
 
@@ -50,13 +51,15 @@ fun HiResOutputScreen(nav: NavController) {
         ProfileStore.upsert(context, p)
         profiles = ProfileStore.all(context)
         selectedKey = p.key
-        session = OutputEngine.apply(context, OutputEngine.trackSampleRateHz)
+        OutputEngine.clearFallbackLock()
+        session = OutputEngine.apply(context, OutputEngine.trackSampleRateHz, reconfigure = true)
     }
 
     LaunchedEffect(Unit) {
         while (true) {
             session = OutputEngine.currentSession()
             devices = DeviceDetector.listOutputs(context)
+            tick++
             delay(1500)
         }
     }
@@ -81,14 +84,19 @@ fun HiResOutputScreen(nav: NavController) {
             )
 
             Spacer(Modifier.height(12.dp))
-            H("Aktive Session (Ist-Zustand)")
+            val truth = remember(tick) { HiResTruth.snapshot(context) }
+            H("Hi-Res Status")
+            KV("Zustand", truth.phase.label)
+            truth.rows.forEach { (k, v) -> KV(k, v) }
+            Spacer(Modifier.height(12.dp))
+            H("Aktive Session (Plan)")
             KV("Gerät", session.activeDevice?.productName ?: "—")
             KV("Kategorie", session.activeDevice?.category?.name ?: "—")
             KV("Treiber", session.activeDriver.name)
             KV("Exclusive", if (session.exclusiveAchieved) "ja" else "nein (Mixer-Pfad)")
-            KV("DSP-Zielrate", "${session.actualDspTargetRateHz} Hz")
-            KV("Sink-Format", session.actualSinkEncodingLabel)
-            KV("Float-Sink", if (session.floatSinkEnabled) "an" else "aus")
+            KV("DSP-Zielrate (Plan)", "${session.actualDspTargetRateHz} Hz")
+            KV("Sink-Format (Plan)", session.actualSinkEncodingLabel)
+            KV("Float-Sink (Plan)", if (session.floatSinkEnabled) "an" else "aus")
             KV("Bit-Perfect STRICT", if (session.bitPerfectStrictActive) "aktiv (DSP-Effekte aus)" else "aus")
             KV("BT-Codec", session.bluetoothCodecHint ?: "—")
             Text("Notes: ${session.notes.joinToString()}", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceMuted)
